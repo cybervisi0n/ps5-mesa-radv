@@ -223,6 +223,9 @@ zink_destroy_resource_object(struct zink_screen *screen, struct zink_resource_ob
    if (!obj->dt)
       zink_destroy_resource_surface_cache(screen, &obj->surface_cache, obj->is_buffer);
    simple_mtx_destroy(&obj->surface_mtx);
+#ifdef __PROSPERO__
+   u_rwlock_destroy(&obj->copy_lock);
+#endif
    if (!obj->dt && zink_debug & ZINK_DEBUG_MEM)
       zink_debug_mem_del(screen, obj->bo);
    for (unsigned i = 0; i < ARRAY_SIZE(obj->copies); i++)
@@ -1730,7 +1733,14 @@ resource_object_create(struct zink_screen *screen, const struct pipe_resource *t
    unsigned max_level = 0;
    if (!obj)
       return NULL;
+#ifdef __PROSPERO__
+   if (u_rwlock_init(&obj->copy_lock) != 0) {
+      FREE(obj);
+      return NULL;
+   }
+#else
    u_rwlock_init(&obj->copy_lock);
+#endif
    obj->unordered_read = true;
    obj->unordered_write = true;
    obj->unsync_access = true;
@@ -1757,7 +1767,11 @@ resource_object_create(struct zink_screen *screen, const struct pipe_resource *t
 
    if (!get_export_flags(screen, templ, &alloc_info)) {
       /* can't export anything, fail early */
+#ifdef __PROSPERO__
+      goto fail;
+#else
       return NULL;
+#endif
    }
 
    pipe_reference_init(&obj->reference, 1);
@@ -1765,7 +1779,11 @@ resource_object_create(struct zink_screen *screen, const struct pipe_resource *t
       obj->bo = CALLOC_STRUCT(zink_bo);
       if (!obj->bo) {
          mesa_loge("ZINK: failed to allocate obj->bo!");
+#ifdef __PROSPERO__
+         goto fail;
+#else
          return NULL;
+#endif
       }
 
       obj->transfer_dst = true;
@@ -1801,11 +1819,22 @@ resource_object_create(struct zink_screen *screen, const struct pipe_resource *t
          VKSCR(DestroyImage)(screen->dev, obj->image, NULL);
       FALLTHROUGH;
    case roc_fail_and_free_object:
+#ifdef __PROSPERO__
+      goto fail;
+#else
       FREE(obj);
       return NULL;
+#endif
    default:
       UNREACHABLE("Invalid create object result code");
    }
+
+#ifdef __PROSPERO__
+fail:
+   u_rwlock_destroy(&obj->copy_lock);
+   FREE(obj);
+   return NULL;
+#endif
 }
 
 static struct pipe_resource *
